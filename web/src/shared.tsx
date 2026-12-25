@@ -12,7 +12,7 @@ export type Item = {
   daily: number; deposit: number; images: string[]; isSample: boolean; bookings?: { id: string }[];
 };
 const inr = (paise: number) => '₹' + (paise / 100).toLocaleString('en-IN');
-const API = 'http://localhost:4000/api';
+const API = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
 
 export function useEquipment(query: string) {
   const [state, set] = useState({ items: [] as Item[], loading: true, error: '' });
