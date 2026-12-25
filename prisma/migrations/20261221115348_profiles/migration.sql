@@ -1,0 +1,10 @@
+-- AlterTable
+ALTER TABLE "Equipment" ADD COLUMN     "address" TEXT NOT NULL DEFAULT '';
+
+-- AlterTable
+ALTER TABLE "User" ADD COLUMN     "accountType" TEXT NOT NULL DEFAULT 'RENTER',
+ADD COLUMN     "address" TEXT NOT NULL DEFAULT '',
+ADD COLUMN     "locality" TEXT NOT NULL DEFAULT '',
+ADD COLUMN     "phone" TEXT NOT NULL DEFAULT '',
+ADD COLUMN     "phoneVerified" BOOLEAN NOT NULL DEFAULT false,
+ADD COLUMN     "pincode" TEXT NOT NULL DEFAULT '';

@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Sensitive credentials
+.env
+.env.*
+!.env.example
+
+# Build files
+dist/
+build/
+
+# Uploaded files
+uploads/
+
+# Deployment
+.vercel/
+
+# Logs
+*.log
+
+# System files
+.DS_Store
+Thumbs.db

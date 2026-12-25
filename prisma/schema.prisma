@@ -1,0 +1,108 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+enum Role {
+  USER
+  ADMIN
+}
+enum ListingStatus {
+  PENDING
+  APPROVED
+  PAUSED
+  SUSPENDED
+}
+enum BookingStatus {
+  REQUESTED
+  ACCEPTED
+  REJECTED
+  PAID
+  HANDED_OVER
+  COMPLETED
+  CANCELLED
+}
+model User {
+  id            String    @id @default(cuid())
+  name          String
+  email         String    @unique
+  passwordHash  String
+  role          Role      @default(USER)
+  emailVerified Boolean   @default(false)
+  idVerified    Boolean   @default(false)
+  address       String    @default("")
+  locality      String    @default("")
+  pincode       String    @default("")
+  accountType   String    @default("RENTER")
+  phone         String    @default("")
+  phoneVerified Boolean   @default(false)
+  equipment     Equipment[]
+  bookings      Booking[]
+  notifications Notification[]
+}
+model Equipment {
+  id        String        @id @default(cuid())
+  ownerId   String
+  owner     User          @relation(fields: [ownerId], references: [id])
+  title     String
+  description String
+  category  String
+  city      String        @default("Bhopal")
+  locality  String
+  pincode   String
+  address   String        @default("")
+  daily     Int // all money is in paise
+  weekly    Int?
+  monthly   Int?
+  deposit   Int
+  images    String[]
+  status    ListingStatus @default(PENDING)
+  isSample  Boolean       @default(false)
+  createdAt DateTime      @default(now())
+  bookings  Booking[]
+  @@index([status, city, category])
+}
+model Booking {
+  id            String        @id @default(cuid())
+  equipmentId   String
+  equipment     Equipment     @relation(fields: [equipmentId], references: [id])
+  renterId      String
+  renter        User          @relation(fields: [renterId], references: [id])
+  startDate     DateTime      @db.Date
+  endDate       DateTime      @db.Date
+  rent          Int
+  deposit       Int
+  commissionBps Int
+  commission    Int
+  status        BookingStatus @default(REQUESTED)
+  createdAt     DateTime      @default(now())
+  @@index([equipmentId, status])
+}
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  message   String
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+}
+model Setting {
+  key   String @id
+  value Int
+}
+model Saved {
+  userId      String
+  equipmentId String
+  @@id([userId, equipmentId])
+}
+model Review {
+  id          String   @id @default(cuid())
+  bookingId   String   @unique
+  equipmentId String
+  authorName  String
+  rating      Int
+  text        String
+  createdAt   DateTime @default(now())
+}

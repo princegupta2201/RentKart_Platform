@@ -1,0 +1,142 @@
+import express, { type RequestHandler, type ErrorRequestHandler } from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import { z } from 'zod';
+import { PrismaClient } from '@prisma/client';
+import { rentFor } from './pricing';
+import { renter } from './renter';
+import { manage } from './manage';
+import { accounts, needVerified } from './accounts';
+
+const db = new PrismaClient();
+const SECRET = process.env.JWT_SECRET;
+if (!SECRET) throw new Error('JWT_SECRET is required');
+
+const app = express();
+app.use(helmet(), cors({ origin: process.env.CLIENT_URL ?? 'http://localhost:5173' }), express.json());
+
+class HttpError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+const auth: RequestHandler = (req, res, next) => {
+  try {
+    const token = req.headers.authorization?.replace('Bearer ', '') ?? '';
+    res.locals.user = jwt.verify(token, SECRET);
+    next();
+  } catch { next(new HttpError(401, 'Please log in')); }
+};
+const admin: RequestHandler = (_req, res, next) =>
+  next(res.locals.user.role === 'ADMIN' ? undefined : new HttpError(403, 'Admins only'));
+const session = (u: { id: string; role: string; name: string }) => ({
+  token: jwt.sign({ id: u.id, role: u.role }, SECRET, { expiresIn: '1d' }),
+  user: { id: u.id, name: u.name, role: u.role },
+});
+
+const email = z.string().email().toLowerCase();
+app.post('/api/auth/register', async (req, res) => {
+  const d = z.object({ name: z.string().min(2), email, password: z.string().min(8).max(72),
+    accountType: z.enum(['LENDER', 'RENTER']), phone: z.string().regex(/^[6-9]\d{9}$/, 'Enter a 10-digit mobile number') }).parse(req.body);
+  const user = await db.user.create({
+    data: { name: d.name, email: d.email, accountType: d.accountType, phone: d.phone, passwordHash: await bcrypt.hash(d.password, 12) },
+  });
+  res.status(201).json(session(user));
+});
+app.post('/api/auth/login', async (req, res) => {
+  const d = z.object({ email, password: z.string(), accountType: z.enum(['LENDER', 'RENTER']) }).parse(req.body);
+  const user = await db.user.findUnique({ where: { email: d.email } });
+  if (!user || user.accountType !== d.accountType || !(await bcrypt.compare(d.password, user.passwordHash)))
+    throw new HttpError(401, 'Wrong email or password');
+  res.json(session(user));
+});
+
+app.get('/api/equipment', async (req, res) => {
+  const q = z.object({
+    search: z.string().optional(), available: z.string().optional(), locality: z.string().optional(), category: z.string().optional(),
+    city: z.string().default('Bhopal'), min: z.coerce.number().optional(),
+    max: z.coerce.number().optional(), sort: z.enum(['newest', 'price_asc', 'price_desc']).default('newest'),
+  }).parse(req.query);
+  const day = new Date(new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }));
+  const busy = { status: { in: ['ACCEPTED' as const, 'PAID' as const, 'HANDED_OVER' as const] }, startDate: { lte: day }, endDate: { gte: day } };
+  res.json(await db.equipment.findMany({
+    where: {
+      status: 'APPROVED', city: q.city, category: q.category,
+      title: q.search ? { contains: q.search, mode: 'insensitive' } : undefined,
+      daily: { gte: q.min, lte: q.max }, bookings: q.available ? { none: busy } : undefined,
+      locality: q.locality ? { contains: q.locality, mode: 'insensitive' } : undefined,
+    },
+    orderBy: q.sort === 'newest' ? { createdAt: 'desc' } : { daily: q.sort === 'price_asc' ? 'asc' : 'desc' },
+    omit: { address: true },
+    include: { owner: { select: { name: true, idVerified: true } }, bookings: { where: busy, select: { id: true } } },
+  }));
+});
+
+const money = z.number().int().positive();
+accounts(app, db, auth);
+manage(app, db, auth);
+renter(app, db, auth);
+
+app.post('/api/equipment', auth, needVerified(db, 'LENDER'), async (req, res) => {
+  const d = z.object({
+    title: z.string().min(3), description: z.string().min(20), category: z.string().min(2),
+    locality: z.string().min(2), address: z.string().min(10), pincode: z.string().regex(/^\d{6}$/),
+    daily: money, weekly: money.optional(), monthly: money.optional(),
+    deposit: z.number().int().nonnegative(), images: z.array(z.string().url()).max(8),
+  }).parse(req.body);
+  res.status(201).json(await db.equipment.create({ data: { ...d, ownerId: res.locals.user.id, status: process.env.AUTO_APPROVE === 'true' ? 'APPROVED' : 'PENDING' } }));
+});
+app.patch('/api/admin/equipment/:id', auth, admin, async (req, res) => {
+  const { status } = z.object({ status: z.enum(['APPROVED', 'SUSPENDED']) }).parse(req.body);
+  res.json(await db.equipment.update({ where: { id: String(req.params.id) }, data: { status } }));
+});
+
+app.post('/api/bookings', auth, needVerified(db, 'RENTER'), async (req, res) => {
+  const d = z.object({ equipmentId: z.string(), startDate: z.string().date(), endDate: z.string().date() }).parse(req.body);
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  if (d.startDate < today || d.endDate < d.startDate) throw new HttpError(400, 'Invalid dates');
+  const item = await db.equipment.findFirst({ where: { id: d.equipmentId, status: 'APPROVED' } });
+  if (!item) throw new HttpError(404, 'Equipment not available');
+  if (item.ownerId === res.locals.user.id) throw new HttpError(400, 'You cannot rent your own item');
+  const start = new Date(d.startDate), end = new Date(d.endDate);
+  const clash = await db.booking.findFirst({
+    where: {
+      equipmentId: item.id, status: { in: ['ACCEPTED', 'PAID', 'HANDED_OVER'] },
+      startDate: { lte: end }, endDate: { gte: start },
+    },
+  });
+  if (clash) throw new HttpError(409, 'Already booked for these dates');
+  const rent = rentFor((+end - +start) / 86_400_000 + 1, item);
+  const bps = (await db.setting.findUnique({ where: { key: 'commissionBps' } }))?.value ?? 1500;
+  const booking = await db.booking.create({
+    data: {
+      equipmentId: item.id, renterId: res.locals.user.id, startDate: start, endDate: end,
+      rent, deposit: item.deposit, commissionBps: bps, commission: Math.round((rent * bps) / 10_000),
+    },
+  });
+  await db.notification.create({ data: { userId: item.ownerId, message: `New request for ${item.title}` } });
+  res.status(201).json(booking);
+});
+app.patch('/api/bookings/:id/decision', auth, async (req, res) => {
+  const { status } = z.object({ status: z.enum(['ACCEPTED', 'REJECTED']) }).parse(req.body);
+  const id = String(req.params.id);
+  const { count } = await db.booking.updateMany({
+    where: { id, status: 'REQUESTED', equipment: { ownerId: res.locals.user.id } },
+    data: { status },
+  });
+  if (!count) throw new HttpError(404, 'No pending request found');
+  const b = await db.booking.findUniqueOrThrow({ where: { id } });
+  await db.notification.create({ data: { userId: b.renterId, message: `Your request was ${status.toLowerCase()}` } });
+  res.json(b);
+});
+
+const onError: ErrorRequestHandler = (err, _req, res, _next) => {
+  if (err instanceof z.ZodError) return void res.status(400).json({ error: err.flatten().fieldErrors });
+  if (err instanceof HttpError) return void res.status(err.status).json({ error: err.message });
+  if (err.code === 'P2002') return void res.status(409).json({ error: 'Already exists' });
+  if (String(err.message).includes('no_overlap')) return void res.status(409).json({ error: 'Dates already booked' });
+  console.error(err);
+  res.status(500).json({ error: 'Something went wrong' });
+};
+app.use(onError);
+app.listen(Number(process.env.PORT ?? 4000), () => console.log('API running'));
