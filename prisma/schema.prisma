@@ -9,6 +9,12 @@ enum Role {
   USER
   ADMIN
 }
+enum PhoneCheckState {
+  NOT_REQUESTED
+  PENDING
+  CONFIRMED
+  DECLINED
+}
 enum ListingStatus {
   PENDING
   APPROVED
@@ -38,9 +44,16 @@ model User {
   accountType   String    @default("RENTER")
   phone         String    @default("")
   phoneVerified Boolean   @default(false)
+  phoneCheckState PhoneCheckState @default(NOT_REQUESTED)
+  phoneCheckId String?
+  phoneCheckRequestedAt DateTime?
+  phoneCheckAttempts Int @default(0)
+  phoneReviewedAt DateTime?
+  phoneReviewedBy String?
   equipment     Equipment[]
   bookings      Booking[]
   notifications Notification[]
+  @@index([phoneCheckState, phoneCheckRequestedAt])
 }
 model Equipment {
   id        String        @id @default(cuid())

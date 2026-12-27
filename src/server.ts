@@ -9,6 +9,7 @@ import { rentFor } from './pricing';
 import { renter } from './renter';
 import { manage } from './manage';
 import { accounts, needVerified } from './accounts';
+import { verification, needAdmin, publicOwner, publicOwnerSelect } from './verification';
 
 const db = new PrismaClient();
 const SECRET = process.env.JWT_SECRET;
@@ -27,8 +28,7 @@ const auth: RequestHandler = (req, res, next) => {
     next();
   } catch { next(new HttpError(401, 'Please log in')); }
 };
-const admin: RequestHandler = (_req, res, next) =>
-  next(res.locals.user.role === 'ADMIN' ? undefined : new HttpError(403, 'Admins only'));
+const admin = needAdmin(db);
 const session = (u: { id: string; role: string; name: string }) => ({
   token: jwt.sign({ id: u.id, role: u.role }, SECRET, { expiresIn: '1d' }),
   user: { id: u.id, name: u.name, role: u.role },
@@ -37,16 +37,23 @@ const session = (u: { id: string; role: string; name: string }) => ({
 const email = z.string().email().toLowerCase();
 app.post('/api/auth/register', async (req, res) => {
   const d = z.object({ name: z.string().min(2), email, password: z.string().min(8).max(72),
-    accountType: z.enum(['LENDER', 'RENTER']), phone: z.string().regex(/^[6-9]\d{9}$/, 'Enter a 10-digit mobile number') }).parse(req.body);
-  const user = await db.user.create({
-    data: { name: d.name, email: d.email, accountType: d.accountType, phone: d.phone, passwordHash: await bcrypt.hash(d.password, 12) },
-  });
-  res.status(201).json(session(user));
+    accountType: z.enum(['LENDER', 'RENTER']).default('RENTER'), phone: z.string().regex(/^[6-9]\d{9}$/, 'Enter a 10-digit mobile number') }).parse(req.body);
+  try {
+    // accountType is the initial dashboard preference, not an access restriction.
+    const user = await db.user.create({
+      data: { name: d.name, email: d.email, accountType: d.accountType, phone: d.phone, passwordHash: await bcrypt.hash(d.password, 12) },
+    });
+    res.status(201).json(session(user));
+  } catch (err) {
+    if (err && typeof err === 'object' && 'code' in err && err.code === 'P2002')
+      throw new HttpError(409, 'An account already exists. Sign in with your existing email and password to rent or lend.');
+    throw err;
+  }
 });
 app.post('/api/auth/login', async (req, res) => {
-  const d = z.object({ email, password: z.string(), accountType: z.enum(['LENDER', 'RENTER']) }).parse(req.body);
+  const d = z.object({ email, password: z.string(), accountType: z.enum(['LENDER', 'RENTER']).optional() }).parse(req.body);
   const user = await db.user.findUnique({ where: { email: d.email } });
-  if (!user || user.accountType !== d.accountType || !(await bcrypt.compare(d.password, user.passwordHash)))
+  if (!user || !(await bcrypt.compare(d.password, user.passwordHash)))
     throw new HttpError(401, 'Wrong email or password');
   res.json(session(user));
 });
@@ -59,7 +66,7 @@ app.get('/api/equipment', async (req, res) => {
   }).parse(req.query);
   const day = new Date(new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }));
   const busy = { status: { in: ['ACCEPTED' as const, 'PAID' as const, 'HANDED_OVER' as const] }, startDate: { lte: day }, endDate: { gte: day } };
-  res.json(await db.equipment.findMany({
+  const items = await db.equipment.findMany({
     where: {
       status: 'APPROVED', city: q.city, category: q.category,
       title: q.search ? { contains: q.search, mode: 'insensitive' } : undefined,
@@ -68,16 +75,18 @@ app.get('/api/equipment', async (req, res) => {
     },
     orderBy: q.sort === 'newest' ? { createdAt: 'desc' } : { daily: q.sort === 'price_asc' ? 'asc' : 'desc' },
     omit: { address: true },
-    include: { owner: { select: { name: true, idVerified: true } }, bookings: { where: busy, select: { id: true } } },
-  }));
+    include: { owner: { select: publicOwnerSelect }, bookings: { where: busy, select: { id: true } } },
+  });
+  res.json(items.map(i => ({ ...i, owner: publicOwner(i.owner) })));
 });
 
 const money = z.number().int().positive();
 accounts(app, db, auth);
+verification(app, db, auth, SECRET);
 manage(app, db, auth);
 renter(app, db, auth);
 
-app.post('/api/equipment', auth, needVerified(db, 'LENDER'), async (req, res) => {
+app.post('/api/equipment', auth, needVerified(db), async (req, res) => {
   const d = z.object({
     title: z.string().min(3), description: z.string().min(20), category: z.string().min(2),
     locality: z.string().min(2), address: z.string().min(10), pincode: z.string().regex(/^\d{6}$/),
@@ -91,12 +100,13 @@ app.patch('/api/admin/equipment/:id', auth, admin, async (req, res) => {
   res.json(await db.equipment.update({ where: { id: String(req.params.id) }, data: { status } }));
 });
 
-app.post('/api/bookings', auth, needVerified(db, 'RENTER'), async (req, res) => {
+app.post('/api/bookings', auth, needVerified(db), async (req, res) => {
   const d = z.object({ equipmentId: z.string(), startDate: z.string().date(), endDate: z.string().date() }).parse(req.body);
   const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
   if (d.startDate < today || d.endDate < d.startDate) throw new HttpError(400, 'Invalid dates');
   const item = await db.equipment.findFirst({ where: { id: d.equipmentId, status: 'APPROVED' } });
   if (!item) throw new HttpError(404, 'Equipment not available');
+  if (item.isSample) throw new HttpError(400, 'Demonstration listings cannot be booked');
   if (item.ownerId === res.locals.user.id) throw new HttpError(400, 'You cannot rent your own item');
   const start = new Date(d.startDate), end = new Date(d.endDate);
   const clash = await db.booking.findFirst({

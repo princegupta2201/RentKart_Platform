@@ -1,13 +1,15 @@
 import type { Express, RequestHandler } from 'express';
 import { z } from 'zod';
 import type { PrismaClient } from '@prisma/client';
+import { publicOwner, publicOwnerSelect } from './verification';
 
 export function renter(app: Express, db: PrismaClient, auth: RequestHandler) {
   app.get('/api/saved', auth, async (_q, res) => {
     const rows = await db.saved.findMany({ where: { userId: res.locals.user.id } });
-    res.json(await db.equipment.findMany({
-      where: { id: { in: rows.map(r => r.equipmentId) }, status: 'APPROVED' }, omit: { address: true },
-    }));
+    const items = await db.equipment.findMany({
+      where: { id: { in: rows.map(r => r.equipmentId) }, status: 'APPROVED' }, omit: { address: true }, include: { owner: { select: publicOwnerSelect } },
+    });
+    res.json(items.map(i => ({ ...i, owner: publicOwner(i.owner) })));
   });
   app.post('/api/saved/:id', auth, async (req, res) => {
     const key = { userId: res.locals.user.id, equipmentId: String(req.params.id) };
