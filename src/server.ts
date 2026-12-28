@@ -4,7 +4,8 @@ import helmet from 'helmet';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type Prisma } from '@prisma/client';
+import { listingSchema, reviewListing } from './listing-review';
 import { rentFor } from './pricing';
 import { renter } from './renter';
 import { manage } from './manage';
@@ -80,20 +81,55 @@ app.get('/api/equipment', async (req, res) => {
   res.json(items.map(i => ({ ...i, owner: publicOwner(i.owner) })));
 });
 
-const money = z.number().int().positive();
 accounts(app, db, auth);
 verification(app, db, auth, SECRET);
 manage(app, db, auth);
 renter(app, db, auth);
 
+// Serialisable checks and writes prevent concurrent submissions bypassing duplicate checks.
+const reviewTransaction = <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>) =>
+  db.$transaction(fn, { isolationLevel: 'Serializable' });
+const pendingOwned = (id: string, ownerId: string) => ({ id, ownerId, status: 'PENDING' as const, isSample: false });
 app.post('/api/equipment', auth, needVerified(db), async (req, res) => {
-  const d = z.object({
-    title: z.string().min(3), description: z.string().min(20), category: z.string().min(2),
-    locality: z.string().min(2), address: z.string().min(10), pincode: z.string().regex(/^\d{6}$/),
-    daily: money, weekly: money.optional(), monthly: money.optional(),
-    deposit: z.number().int().nonnegative(), images: z.array(z.string().url()).max(8),
-  }).parse(req.body);
-  res.status(201).json(await db.equipment.create({ data: { ...d, ownerId: res.locals.user.id, status: process.env.AUTO_APPROVE === 'true' ? 'APPROVED' : 'PENDING' } }));
+  const d = listingSchema.parse(req.body);
+  const ownerId = res.locals.user.id;
+  const result = await reviewTransaction(async tx => {
+    const review = await reviewListing(tx, ownerId, d);
+    const item = await tx.equipment.create({ data: { ...d, ownerId, status: review.passed ? 'APPROVED' : 'PENDING' } });
+    return { ...item, review };
+  });
+  res.status(201).json(result);
+});
+app.get('/api/listings/:id/edit', auth, needVerified(db), async (req, res) => {
+  const item = await db.equipment.findFirst({where: pendingOwned(String(req.params.id), res.locals.user.id)});
+  if (!item) throw new HttpError(404, 'Pending listing not found');
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(item);
+});
+app.put('/api/listings/:id', auth, needVerified(db), async (req, res) => {
+  const d = listingSchema.parse(req.body);
+  const id = String(req.params.id), ownerId = res.locals.user.id;
+  const result = await reviewTransaction(async tx => {
+    const item = await tx.equipment.findFirst({ where: pendingOwned(id, ownerId) });
+    if (!item) throw new HttpError(404, 'Pending listing not found');
+    const review = await reviewListing(tx, ownerId, d, id);
+    const updated = await tx.equipment.update({ where: { id }, data: { ...d, status: review.passed ? 'APPROVED' : 'PENDING' } });
+    return { ...updated, review };
+  });
+  res.json(result);
+});
+app.post('/api/listings/:id/recheck', auth, needVerified(db), async (req, res) => {
+  const id = String(req.params.id), ownerId = res.locals.user.id;
+  const result = await reviewTransaction(async tx => {
+    const item = await tx.equipment.findFirst({ where: pendingOwned(id, ownerId) });
+    if (!item) throw new HttpError(404, 'Pending listing not found');
+    const parsed = listingSchema.safeParse(item);
+    if (!parsed.success) return { ...item, review: { passed: false, reasons: ['Some listing details are incomplete or invalid. Edit the listing and correct the fields.'] } };
+    const review = await reviewListing(tx, ownerId, parsed.data, id);
+    const updated = review.passed ? await tx.equipment.update({ where: { id }, data: { status: 'APPROVED' } }) : item;
+    return { ...updated, review };
+  });
+  res.json(result);
 });
 app.patch('/api/admin/equipment/:id', auth, admin, async (req, res) => {
   const { status } = z.object({ status: z.enum(['APPROVED', 'SUSPENDED']) }).parse(req.body);
@@ -143,6 +179,7 @@ app.patch('/api/bookings/:id/decision', auth, async (req, res) => {
 const onError: ErrorRequestHandler = (err, _req, res, _next) => {
   if (err instanceof z.ZodError) return void res.status(400).json({ error: err.flatten().fieldErrors });
   if (err instanceof HttpError) return void res.status(err.status).json({ error: err.message });
+  if (err.code === 'P2034') return void res.status(409).json({ error: 'Another listing change is in progress. Please try again.' });
   if (err.code === 'P2002') return void res.status(409).json({ error: 'Already exists' });
   if (String(err.message).includes('no_overlap')) return void res.status(409).json({ error: 'Dates already booked' });
   console.error(err);

@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowRight, CheckCircle2, Eye, EyeOff, ImagePlus, Mail, Package, Search, CalendarDays, ClipboardList } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Eye, EyeOff, Mail, Package, Search, CalendarDays, ClipboardList } from 'lucide-react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { api, categories } from '../shared';
+import { api } from '../shared';
+import ListingForm from './ListingForm';
 
 type Me = { name: string; accountType: string; emailVerified: boolean; phoneVerified: boolean };
 function safeNext(raw: string | null) {
@@ -17,9 +18,9 @@ export default function Account({ type }: { type: 'LENDER' | 'RENTER' }) {
   const [msg, setMsg] = useState('');
   const [success, setSuccess] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [photoKey, setPhotoKey] = useState(0);
   const signup = params.get('mode') === 'signup';
   const lender = type === 'LENDER';
+  const editId = lender ? params.get('edit') : null;
   const next = safeNext(params.get('next'));
   const load = async () => {
     try {
@@ -68,21 +69,8 @@ export default function Account({ type }: { type: 'LENDER' | 'RENTER' }) {
   );
   else if (!me.emailVerified) body = <Verify done={load} />;
   else if (!lender) body = <div className="grid gap-4"><div className="flex items-center gap-3 rounded-2xl bg-[#eaf2ec] p-4 text-brand"><CheckCircle2 size={24} /><div><p className="font-bold">Email verified</p><p className="text-sm">Your account is ready to rent and lend.</p></div></div><p className="text-sm text-slate-600">Find equipment and request your rental dates, or track your existing bookings.</p><Link to="/search" className="btn">Browse equipment <ArrowRight size={17} /></Link><Link to="/dashboard?view=renter" className="btn-secondary">My rentals</Link><Link to="/dashboard?view=lender" className="btn-secondary">My listings</Link><Link to="/lender" className="text-center text-sm font-bold text-brand">List your own equipment →</Link><Link to="/verification" className="btn-secondary">Trust &amp; verification</Link></div>;
-  else body = (
-    <form className="grid gap-5" onSubmit={e => { const form = e.currentTarget, v = values(e); run(async () => {
-      if (!(v.photo instanceof File) || !v.photo.size || v.photo.size > 3 * 1024 * 1024 || !['image/jpeg','image/png'].includes(v.photo.type)) throw new Error('Choose a JPG or PNG photo up to 3 MB.');
-      const { url } = await api('/upload', v.photo);
-      const result = await api('/equipment', { title: v.title, description: v.description, category: v.category, locality: v.locality, address: v.address, pincode: v.pincode,
-        daily: Math.round(Number(v.daily) * 100), deposit: Math.round(Number(v.deposit) * 100), ...(v.weekly ? {weekly: Math.round(Number(v.weekly)*100)} : {}), ...(v.monthly ? {monthly: Math.round(Number(v.monthly)*100)} : {}), images: [url] });
-      form.reset(); setPhotoKey(n => n + 1); setSuccess(true); setMsg(result.status === 'APPROVED' ? 'Your listing has been published.' : 'Your listing has been submitted for approval. Track its status under My listings.');
-    }); }}>
-      <div className="grid gap-2"><h2 className="text-lg font-bold">Equipment details</h2><label className="field-label">Equipment name<input name="title" className="field" placeholder="e.g. Cordless drill" minLength={3} required /></label><label className="field-label">Description<textarea name="description" className="field min-h-28" minLength={20} placeholder="Describe condition, accessories and any rental requirements" required /></label><label className="field-label">Category<select name="category" className="field">{categories.map(([c]) => <option key={c}>{c}</option>)}</select></label></div>
-      <div className="grid gap-3 border-t border-[#dce5de] pt-5"><h2 className="text-lg font-bold">Pickup details</h2><label className="field-label">Locality<input name="locality" className="field" placeholder="Locality in Bhopal" minLength={2} required /></label><label className="field-label">Full pickup address<input name="address" className="field" minLength={10} required /></label><p className="text-xs text-slate-500">The full address is shared with renters in confirmed bookings rather than displayed on the public listing.</p><label className="field-label">Pincode<input name="pincode" className="field" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required /></label></div>
-      <div className="grid gap-3 border-t border-[#dce5de] pt-5"><h2 className="text-lg font-bold">Rental pricing (₹)</h2><div className="grid gap-3 sm:grid-cols-2"><label className="field-label">Daily rent<input name="daily" type="number" min="1" step=".01" className="field" placeholder="250" required /></label><label className="field-label">Refundable deposit<input name="deposit" type="number" min="0" step=".01" className="field" placeholder="1000" required /></label><label className="field-label">Weekly rent (optional)<input name="weekly" type="number" min="1" step=".01" className="field" /></label><label className="field-label">Monthly rent (optional)<input name="monthly" type="number" min="1" step=".01" className="field" /></label></div></div>
-      <PhotoInput key={photoKey} /><button className="btn" disabled={busy}>{busy ? 'Submitting listing…' : 'Submit listing for review'}</button><Link to="/dashboard?view=lender" className="btn-secondary">My listings and requests</Link>
-    </form>
-  );
-  const formHeading = checking ? 'Your account' : listing ? 'Create a listing' : me ? (me.emailVerified ? `Welcome, ${me.name}` : 'Verify your email') : signup ? 'Create your RentKart account' : 'Sign in to RentKart';
+  else body = <ListingForm key={editId || 'new'} editId={editId} />;
+  const formHeading = checking ? 'Your account' : listing ? (editId ? 'Edit listing' : 'Create a listing') : me ? (me.emailVerified ? `Welcome, ${me.name}` : 'Verify your email') : signup ? 'Create your RentKart account' : 'Sign in to RentKart';
   return <main className="wrap py-8 sm:py-12">
     <div className={`mx-auto grid overflow-hidden rounded-[28px] border border-[#dce5de] bg-white ${listing ? 'max-w-5xl lg:grid-cols-[.75fr_1.25fr]' : 'max-w-5xl lg:grid-cols-2'}`}>
       <aside className="flex flex-col justify-between bg-[#142b23] p-7 text-white sm:p-11"><div><span className="text-sm font-bold text-emerald-200">{lender ? 'For equipment owners' : 'For renters'}</span><h1 className="mt-5 text-3xl font-extrabold leading-tight tracking-tight sm:text-[2.7rem]">{lender ? 'Give your equipment more work.' : 'Get the tools to get things done.'}</h1><p className="mt-4 max-w-sm text-sm leading-relaxed text-[#c7d8ce]">{lender ? 'Create a listing, choose your rates and manage rental requests on your terms.' : 'Find equipment near you, choose your rental dates and manage your requests in one place.'}</p>
@@ -118,13 +106,4 @@ function Verify({ done }: { done: () => void }) {
     <p role="status" className="text-sm leading-relaxed text-slate-600">{msg}</p><button className="btn" disabled={busy || code.length !== 6}>Verify email</button>
     <button type="button" className="text-sm font-bold text-brand" disabled={busy} onClick={() => Date.now() - sentAt < 60_000 ? setMsg('Please wait a minute before requesting another code.') : send()}>Send a new code</button>
   </form>;
-}
-
-function PhotoInput() {
-  const [url, setUrl] = useState('');
-  useEffect(() => { return () => { if (url) URL.revokeObjectURL(url); }; }, [url]);
-  return <label className="relative grid h-48 cursor-pointer place-items-center overflow-hidden rounded-2xl border-2 border-dashed border-[#aac7b3] bg-[#edf3ee] text-center">
-    {url ? <img src={url} alt="Selected equipment photo" className="h-full w-full object-cover" /> : <span className="text-brand"><ImagePlus className="mx-auto mb-2" size={32} /><strong>Upload equipment photo</strong><br /><span className="text-xs">JPG or PNG, up to 3 MB</span></span>}
-    <input aria-label="Equipment photo" name="photo" type="file" accept="image/jpeg,image/png" required className="absolute inset-0 cursor-pointer opacity-0" onChange={e => { const file = e.target.files?.[0]; setUrl(file ? URL.createObjectURL(file) : ''); }} />
-  </label>;
 }

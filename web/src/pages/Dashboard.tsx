@@ -20,6 +20,7 @@ function DashboardView({view}:{view:'renter'|'lender'|''}) {
   const [msg,setMsg] = useState('');
   const [error,setError] = useState(false);
   const [busy,setBusy] = useState(false);
+  const [reviews,setReviews] = useState<Record<string,string[]>>({});
   const signedIn=Boolean(localStorage.getItem('token'));
   const load = async (signal?:AbortSignal) => {
     try {
@@ -32,6 +33,17 @@ function DashboardView({view}:{view:'renter'|'lender'|''}) {
     if(busy)return;setBusy(true);setMsg('');setError(false);
     try{await api(path,body,method);setMsg('Changes saved.');await load();}catch(e:any){setError(true);setMsg(e.message || 'Request failed.');}
     finally{setBusy(false)}
+  };
+  const recheck = async (id: string) => {
+    if (busy) return;
+    setBusy(true); setMsg(''); setError(false);
+    try {
+      const result = await api('/listings/'+encodeURIComponent(id)+'/recheck', {});
+      setReviews(old => ({...old, [id]: result.review?.reasons ?? []}));
+      if (result.status === 'APPROVED') setMsg('Your listing passed the checks and is now published.');
+      await load();
+    } catch(e:any) { setError(true); setMsg(e.message || 'Unable to check listing.'); }
+    finally { setBusy(false); }
   };
   if(!signedIn) return <main className="wrap py-14"><div className="surface p-8"><h1 className="text-2xl font-bold">Your dashboard</h1><p className="mt-2 subtle">Sign in to manage rentals and listings.</p><Link to={'/renter?next='+encodeURIComponent('/dashboard'+(view?'?view='+view:''))} className="btn mt-5">Sign in</Link></div></main>;
   if(!data||!me)return <main className="wrap py-14"><div className="surface p-8"><p role="status">{msg || 'Loading dashboard…'}</p>{msg&&<div className="mt-4 flex gap-2"><button className="btn" onClick={()=>{setMsg('');load()}}>Try again</button><Link to="/renter" className="btn-secondary">Account</Link></div>}</div></main>;
@@ -61,8 +73,8 @@ function DashboardView({view}:{view:'renter'|'lender'|''}) {
           {l.status==='APPROVED'&&action('Pause',()=>act(`/listings/${l.id}`,{status:'PAUSED'},'PATCH'))}
           {l.status==='PAUSED'&&action('Resume',()=>act(`/listings/${l.id}`,{status:'APPROVED'},'PATCH'))}
           {action('Delete',()=>{if(confirm('Delete this listing? This cannot be undone.'))act(`/listings/${l.id}`,undefined,'DELETE')},true)}
-          {l.status==='PENDING'&&<span className="self-center text-xs text-slate-600">Awaiting approval</span>}
-        </div></article>)}</section>}
+          {l.status==='PENDING'&&<>{action('Run automatic checks',()=>recheck(l.id))}<Link to={'/lender?edit='+encodeURIComponent(l.id)} className="rounded-xl border border-[#dce5de] px-4 py-2.5 text-sm font-bold text-brand">Edit listing</Link></>}
+        </div>{l.status==='PENDING'&&Boolean(reviews[l.id]?.length)&&<div role="status" className="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900"><strong>Action needed before publishing</strong><ul className="mt-2 list-disc space-y-1 pl-5">{reviews[l.id].map(reason=><li key={reason}>{reason}</li>)}</ul></div>}</article>)}</section>}
         <section className="surface p-5 sm:p-6"><h2 className="text-xl font-bold">{lender?'Booking requests':'My bookings'}</h2>
           {!data.bookings.length&&<div className="mt-5 rounded-xl bg-paper p-5"><p className="font-semibold">No bookings yet</p><p className="mt-1 subtle">{lender?'New rental requests will appear here.':'Find equipment and request the rental dates you need.'}</p>{!lender&&<Link className="mt-4 inline-block text-sm font-bold text-brand" to="/search">Browse equipment →</Link>}</div>}
           {data.bookings.map(b=><article key={b.id} className="mt-4 rounded-xl border border-[#dce5de] p-4 sm:p-5"><div className="flex flex-wrap items-start justify-between gap-2"><h3 className="text-lg font-bold">{b.title}</h3><Status value={b.status}/></div><p className="mt-3 flex items-center gap-2 text-sm text-slate-600"><CalendarDays size={17} className="text-brand"/>{b.from} to {b.to}</p><div className="mt-4 grid grid-cols-2 gap-4 rounded-xl bg-paper p-3 text-sm"><div><p className="text-xs text-slate-500">Rental charge</p><strong>{inr(b.rent)}</strong></div><div><p className="text-xs text-slate-500">Refundable deposit</p><strong>{inr(b.deposit)}</strong></div></div>
@@ -81,7 +93,7 @@ function DashboardView({view}:{view:'renter'|'lender'|''}) {
   </main>;
 }
 function Status({value}:{value:string}){
-  const map:Record<string,[string,string]>={REQUESTED:['Waiting for owner','bg-amber-50 text-amber-800'],ACCEPTED:['Confirmed','bg-emerald-50 text-brand'],COMPLETED:['Completed','bg-slate-100 text-slate-700'],REJECTED:['Rejected','bg-red-50 text-red-800'],CANCELLED:['Cancelled','bg-red-50 text-red-800'],PENDING:['Pending review','bg-amber-50 text-amber-800'],APPROVED:['Published','bg-emerald-50 text-brand'],PAUSED:['Paused','bg-slate-100 text-slate-700'],SUSPENDED:['Suspended','bg-red-50 text-red-800']};
+  const map:Record<string,[string,string]>={REQUESTED:['Waiting for owner','bg-amber-50 text-amber-800'],ACCEPTED:['Confirmed','bg-emerald-50 text-brand'],COMPLETED:['Completed','bg-slate-100 text-slate-700'],REJECTED:['Rejected','bg-red-50 text-red-800'],CANCELLED:['Cancelled','bg-red-50 text-red-800'],PENDING:['Not published','bg-amber-50 text-amber-800'],APPROVED:['Published','bg-emerald-50 text-brand'],PAUSED:['Paused','bg-slate-100 text-slate-700'],SUSPENDED:['Suspended','bg-red-50 text-red-800']};
   const [label,color]=map[value]??[value,'bg-slate-100 text-slate-700'];
   return <span className={`rounded-full px-3 py-1.5 text-xs font-bold ${color}`}>{label}</span>;
 }

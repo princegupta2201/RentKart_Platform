@@ -1,8 +1,9 @@
 import express, { type Express, type RequestHandler } from 'express';
-import { randomInt, randomUUID } from 'node:crypto';
+import { randomInt } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { z } from 'zod';
 import type { PrismaClient } from '@prisma/client';
+import { newPhotoName, photoExtension, photoOrigin } from './listing-review';
 
 export const needVerified = (db: PrismaClient): RequestHandler => async (_req, res, next) => {
   const u = await db.user.findUnique({ where: { id: res.locals.user.id } });
@@ -71,11 +72,11 @@ export function accounts(app: Express, db: PrismaClient, auth: RequestHandler) {
   app.use('/uploads', express.static('uploads', { setHeaders: r => r.setHeader('Cross-Origin-Resource-Policy', 'cross-origin') }));
   app.post('/api/upload', auth, needVerified(db), express.raw({ type: ['image/jpeg', 'image/png'], limit: '3mb' }), (req, res) => {
     const b = req.body;
-    const ext = !Buffer.isBuffer(b) ? '' : b[0] === 0xff && b[1] === 0xd8 ? 'jpg' : b[0] === 0x89 && b[1] === 0x50 ? 'png' : '';
+    const ext = photoExtension(b);
     if (!ext) return void res.status(400).json({ error: 'Choose a JPG or PNG photo' });
-    const name = `${randomUUID()}.${ext}`;
+    const name = newPhotoName(res.locals.user.id, ext);
     writeFileSync(`uploads/${name}`, b);
-    res.json({ url: `${req.protocol}://${req.get('host')}/uploads/${name}` });
+    res.json({ url: `${photoOrigin()}/uploads/${name}` });
   });
 
   app.get('/api/equipment/:id/contact', auth, needVerified(db), async (req, res) => {

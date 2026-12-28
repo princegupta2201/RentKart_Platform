@@ -53,7 +53,7 @@ export default function Home() {
       </section>
       <section className="wrap mt-12 sm:mt-16">
         <div className="grid items-center gap-8 rounded-[28px] bg-[#142b23] p-7 text-white sm:p-10 lg:grid-cols-[1fr_auto] lg:p-12">
-          <div><h2 className="max-w-xl text-3xl font-bold leading-tight sm:text-4xl">Put your unused equipment to work.</h2><p className="mt-4 max-w-lg text-sm leading-relaxed text-[#c1d3c7]">List your tools, set your rental price and decide which requests you accept.</p><p className="mt-5 flex items-center gap-2 text-sm text-[#d4e7db]"><CheckCircle2 size={18} /> Listings are submitted for approval.</p></div>
+          <div><h2 className="max-w-xl text-3xl font-bold leading-tight sm:text-4xl">Put your unused equipment to work.</h2><p className="mt-4 max-w-lg text-sm leading-relaxed text-[#c1d3c7]">List your tools, set your rental price and decide which requests you accept.</p><p className="mt-5 flex items-center gap-2 text-sm text-[#d4e7db]"><CheckCircle2 size={18} /> Listings publish automatically after passing the checks.</p></div>
           <Link to="/lender?mode=signup" className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-white px-6 py-3 text-sm font-bold text-brand">Become a lender <ArrowUpRight size={17} /></Link>
         </div>
       </section>
